@@ -138,7 +138,7 @@ async fn run_stepfun(cfg: &PipelineConfig, wav: &std::path::Path) -> Result<Vec<
             err = Some(e);
             break;
         }
-        match transcribe_stepfun(api_key, base_url, &chunk).await {
+        match transcribe_stepfun_with_retry(api_key, base_url, &chunk, 5).await {
             Ok(text) => {
                 if !text.is_empty() {
                     events.push(TranscriptEvent { start, end, text });
@@ -151,6 +151,8 @@ async fn run_stepfun(cfg: &PipelineConfig, wav: &std::path::Path) -> Result<Vec<
         }
         let _ = tokio::fs::remove_file(&chunk).await;
         pb.inc(1);
+        // 避免触发 StepFun API 限流
+        tokio::time::sleep(Duration::from_secs(2)).await;
     }
     pb.finish_and_clear();
     let _ = tokio::fs::remove_dir_all(&tmp).await;
@@ -163,6 +165,34 @@ async fn run_stepfun(cfg: &PipelineConfig, wav: &std::path::Path) -> Result<Vec<
         "asr done"
     );
     Ok(events)
+}
+
+async fn transcribe_stepfun_with_retry(
+    api_key: &str,
+    base_url: &str,
+    wav: &Path,
+    max_retries: u32,
+) -> Result<String> {
+    let mut last_err = None;
+    for attempt in 0..=max_retries {
+        if attempt > 0 {
+            let backoff = std::cmp::min(2u64.pow(attempt) * 3, 60);
+            tracing::warn!(attempt, backoff, "retrying after rate limit");
+            tokio::time::sleep(Duration::from_secs(backoff)).await;
+        }
+        match transcribe_stepfun(api_key, base_url, wav).await {
+            Ok(text) => return Ok(text),
+            Err(e) => {
+                let msg = format!("{e:#}");
+                if msg.contains("429") || msg.contains("Too Many Requests") {
+                    last_err = Some(e);
+                    continue;
+                }
+                return Err(e);
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("StepFun ASR 重试耗尽")))
 }
 
 async fn transcribe_stepfun(api_key: &str, base_url: &str, wav: &Path) -> Result<String> {
