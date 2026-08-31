@@ -103,7 +103,12 @@ async fn run_stepfun(cfg: &PipelineConfig, wav: &std::path::Path) -> Result<Vec<
     let t0 = Instant::now();
     let segs = tokio::task::spawn_blocking({
         let wav = wav.to_path_buf();
-        move || ffmpeg_vad(&wav, max_speech)
+        let max = max_speech;
+        move || -> Result<Vec<(f64, f64)>> {
+            let raw = ffmpeg_vad(&wav, max)?;
+            // 合并相邻语音段（间隔 < 3 秒的合并）
+            Ok(merge_adjacent(raw, 3.0, max as f64))
+        }
     })
     .await
     .context("VAD 线程 join 失败")??;
@@ -145,14 +150,20 @@ async fn run_stepfun(cfg: &PipelineConfig, wav: &std::path::Path) -> Result<Vec<
                 }
             }
             Err(e) => {
-                err = Some(e);
-                break;
+                // 跳过空文本错误，继续下一段
+                let msg = format!("{e:#}");
+                if msg.contains("返回空文本") {
+                    tracing::warn!(seg = i, "跳过空文本段");
+                } else {
+                    err = Some(e);
+                    break;
+                }
             }
         }
         let _ = tokio::fs::remove_file(&chunk).await;
         pb.inc(1);
-        // 避免触发 StepFun API 限流
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        // 避免触发 StepFun API 限流（5 秒间隔）
+        tokio::time::sleep(Duration::from_secs(5)).await;
     }
     pb.finish_and_clear();
     let _ = tokio::fs::remove_dir_all(&tmp).await;
@@ -499,6 +510,25 @@ fn split_max(segs: Vec<(f64, f64)>, max: f64) -> Vec<(f64, f64)> {
             out.push((x, b));
         }
     }
+    out
+}
+
+/// 合并相邻语音段：间隔小于 gap 秒的段合并为一段，合并后不超过 max 秒。
+fn merge_adjacent(segs: Vec<(f64, f64)>, gap: f64, max: f64) -> Vec<(f64, f64)> {
+    if segs.is_empty() {
+        return segs;
+    }
+    let mut out: Vec<(f64, f64)> = vec![];
+    let mut cur = segs[0];
+    for &(s, e) in &segs[1..] {
+        if s - cur.1 < gap && e - cur.0 <= max {
+            cur.1 = e;
+        } else {
+            out.push(cur);
+            cur = (s, e);
+        }
+    }
+    out.push(cur);
     out
 }
 
