@@ -21,6 +21,12 @@ pub struct Defaults {
     pub model_dir: Option<PathBuf>,
     pub keep_video: Option<bool>,
     pub no_download: Option<bool>,
+    /// ASR 识别后端：llama（本地）/ stepfun（StepFun 云端 API）
+    pub asr_provider: Option<String>,
+    /// StepFun ASR API Key
+    pub asr_api_key: Option<String>,
+    /// StepFun ASR Base URL
+    pub asr_base_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -88,6 +94,13 @@ pub const TEMPLATE: &str = r#"# course2md 配置文件
 #model_dir = "~/.cache/course2md/models"
 # 保留下载的视频 media.mp4
 #keep_video = false
+
+# ASR 识别后端：llama（本地 llama.cpp）/ stepfun（StepFun 云端 API）
+#asr_provider = "llama"
+# StepFun ASR API Key（asr_provider = "stepfun" 时必填）
+#asr_api_key = ""
+# StepFun ASR Base URL（默认 https://api.stepfun.com/v1）
+#asr_base_url = "https://api.stepfun.com/v1"
 
 [llm]
 # LLM 字幕润色（默认关闭）。运行 `course2md llm setup` 可交互式配置。

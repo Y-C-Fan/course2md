@@ -99,6 +99,19 @@ fn run_opts_to_cfg(
         keep_video: opts.keep_video || d.keep_video.unwrap_or(false),
         no_download: opts.no_download || d.no_download.unwrap_or(false),
         llm: resolve_llm(opts, file),
+        asr_provider: opts
+            .asr_provider
+            .clone()
+            .or_else(|| d.asr_provider.clone())
+            .unwrap_or_else(|| "llama".into()),
+        asr_api_key: opts
+            .asr_api_key
+            .clone()
+            .or_else(|| d.asr_api_key.clone()),
+        asr_base_url: opts
+            .asr_base_url
+            .clone()
+            .or_else(|| d.asr_base_url.clone()),
     })
 }
 

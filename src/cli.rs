@@ -60,6 +60,18 @@ pub struct RunOpts {
     #[arg(long)]
     pub provider: Option<String>,
 
+    /// ASR 识别后端：llama（本地）/ stepfun（StepFun 云端 API）
+    #[arg(long)]
+    pub asr_provider: Option<String>,
+
+    /// StepFun ASR API Key
+    #[arg(long)]
+    pub asr_api_key: Option<String>,
+
+    /// StepFun ASR Base URL（默认 https://api.stepfun.com/v1）
+    #[arg(long)]
+    pub asr_base_url: Option<String>,
+
     /// 单段语音最长秒数（过长会切分）
     #[arg(long)]
     pub max_speech: Option<f32>,

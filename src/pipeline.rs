@@ -15,7 +15,9 @@ pub async fn run(cfg: &PipelineConfig) -> Result<()> {
     let t_total = Instant::now();
     crate::error::require_cmd("ffmpeg")?;
     crate::error::require_cmd("ffprobe")?;
-    if !cfg.provider.eq_ignore_ascii_case("coreml") {
+    if cfg.asr_provider.eq_ignore_ascii_case("stepfun") {
+        // StepFun 云端 ASR，不需要 llama-server
+    } else if !cfg.provider.eq_ignore_ascii_case("coreml") {
         crate::error::require_cmd("llama-server")?;
     }
 

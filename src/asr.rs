@@ -40,6 +40,10 @@ pub fn sanitize_qwen_text(s: &str) -> String {
 }
 
 pub async fn run(cfg: &PipelineConfig, wav: &std::path::Path) -> Result<Vec<TranscriptEvent>> {
+    if cfg.asr_provider.eq_ignore_ascii_case("stepfun") {
+        return run_stepfun(cfg, wav).await;
+    }
+
     if cfg.provider.eq_ignore_ascii_case("coreml") {
         #[cfg(apple_native)]
         {
@@ -83,6 +87,151 @@ pub async fn run(cfg: &PipelineConfig, wav: &std::path::Path) -> Result<Vec<Tran
     tokio::task::spawn_blocking(move || run_blocking(&input, ngl, threads, max_speech))
         .await
         .context("ASR 线程 join 失败")?
+}
+
+async fn run_stepfun(cfg: &PipelineConfig, wav: &std::path::Path) -> Result<Vec<TranscriptEvent>> {
+    let api_key = cfg
+        .asr_api_key
+        .as_deref()
+        .context("StepFun ASR 需要 --asr-api-key 或配置文件 asr_api_key")?;
+    let base_url = cfg
+        .asr_base_url
+        .as_deref()
+        .unwrap_or("https://api.stepfun.com/v1");
+    let max_speech = cfg.max_speech;
+
+    let t0 = Instant::now();
+    let segs = tokio::task::spawn_blocking({
+        let wav = wav.to_path_buf();
+        move || ffmpeg_vad(&wav, max_speech)
+    })
+    .await
+    .context("VAD 线程 join 失败")??;
+    tracing::info!(segs = segs.len(), "vad");
+    if segs.is_empty() {
+        anyhow::bail!("没有检测到语音");
+    }
+
+    let tmp = std::env::temp_dir().join(format!("course2md-asr-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&tmp);
+    let pb = indicatif::ProgressBar::new(segs.len() as u64);
+    pb.set_style(
+        indicatif::ProgressStyle::with_template(
+            "{spinner:.green} asr {pos}/{len} [{bar:32.cyan/blue}] {elapsed} {msg}",
+        )
+        .unwrap()
+        .progress_chars("##-"),
+    );
+
+    let mut events = vec![];
+    let mut err: Option<anyhow::Error> = None;
+    for (i, (start, end)) in segs.iter().copied().enumerate() {
+        let chunk = tmp.join(format!("c{i:04}.wav"));
+        if let Err(e) = tokio::task::spawn_blocking({
+            let wav = wav.to_path_buf();
+            let chunk = chunk.clone();
+            move || cut_wav(&wav, start, end, &chunk)
+        })
+        .await
+        .context("切分线程 join 夭折")?
+        {
+            err = Some(e);
+            break;
+        }
+        match transcribe_stepfun(api_key, base_url, &chunk).await {
+            Ok(text) => {
+                if !text.is_empty() {
+                    events.push(TranscriptEvent { start, end, text });
+                }
+            }
+            Err(e) => {
+                err = Some(e);
+                break;
+            }
+        }
+        let _ = tokio::fs::remove_file(&chunk).await;
+        pb.inc(1);
+    }
+    pb.finish_and_clear();
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+    if let Some(e) = err {
+        return Err(e);
+    }
+    tracing::info!(
+        n = events.len(),
+        secs = format_args!("{:.1}", t0.elapsed().as_secs_f64()),
+        "asr done"
+    );
+    Ok(events)
+}
+
+async fn transcribe_stepfun(api_key: &str, base_url: &str, wav: &Path) -> Result<String> {
+    let bytes = tokio::fs::read(wav)
+        .await
+        .context("读取音频文件失败")?;
+    use base64::Engine as _;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    let url = format!("{base_url}/audio/asr/sse");
+    let body = serde_json::json!({
+        "audio": {
+            "data": b64,
+            "input": {
+                "transcription": {
+                    "language": "zh",
+                    "model": "stepaudio-2.5-asr",
+                    "enable_itn": true
+                },
+                "format": {
+                    "type": "wav"
+                }
+            }
+        }
+    });
+
+    let resp = ureq::post(&url)
+        .timeout(Duration::from_secs(300))
+        .set("Authorization", &format!("Bearer {api_key}"))
+        .set("Content-Type", "application/json")
+        .set("Accept", "text/event-stream")
+        .send_json(body)
+        .context("StepFun ASR 请求失败")?;
+
+    let mut text = String::new();
+    let reader = resp.into_reader();
+    let buf_reader = std::io::BufReader::new(reader);
+    use std::io::BufRead;
+    for line in buf_reader.lines() {
+        let line = line.context("读取 SSE 流失败")?;
+        let line = line.trim();
+        if line.is_empty() || !line.starts_with("data:") {
+            continue;
+        }
+        let payload = line[5..].trim();
+        if payload.is_empty() {
+            continue;
+        }
+        let v: serde_json::Value = match serde_json::from_str(payload) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        match v["type"].as_str() {
+            Some("transcript.text.done") => {
+                text = v["text"].as_str().unwrap_or("").to_string();
+                break;
+            }
+            Some("error") => {
+                anyhow::bail!(
+                    "StepFun ASR 错误: {}",
+                    v["message"].as_str().unwrap_or("unknown")
+                );
+            }
+            _ => {}
+        }
+    }
+    if text.is_empty() {
+        anyhow::bail!("StepFun ASR 返回空文本");
+    }
+    Ok(text)
 }
 
 fn run_blocking(

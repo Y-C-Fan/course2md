@@ -18,6 +18,12 @@ pub struct PipelineConfig {
     pub no_download: bool,
     /// LLM 字幕润色（已合并 CLI 覆盖后的生效配置）
     pub llm: crate::llm::LlmSettings,
+    /// ASR 识别后端：llama（本地 llama.cpp）/ stepfun（StepFun 云端 API）
+    pub asr_provider: String,
+    /// StepFun ASR API Key
+    pub asr_api_key: Option<String>,
+    /// StepFun ASR Base URL
+    pub asr_base_url: Option<String>,
     /// `-o` 根目录，实际课程目录是 `{out_root}/{platform}/{title}/{id}/`
     pub out_root: PathBuf,
 }
